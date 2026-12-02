@@ -923,3 +923,12 @@ test('a saved pick of a removed sound (Glass) falls back to Kalimba and keeps th
   expect(played).toEqual(['sounds/kalimba.wav', 'sounds/voices/george/done.wav'])
   expect((await chime($, 'list')).text).toContain('Now using: kalimba (loud)')
 })
+
+test('typed-in settings that make no sense fall back to the defaults', { options: { sound: 'trumpet', volume: 'super loud', minSeconds: 'soon' } }, async ($, on) => {
+  const played = setup(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.complete(turn({ durationMs: 1_000 }) as any)
+  await settle()
+  expect(played).toEqual(['sounds/kalimba.wav'])
+  expect((await chime($, 'list')).text).toContain('Now using: kalimba (soft)')
+})

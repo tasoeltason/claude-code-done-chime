@@ -6,7 +6,17 @@ Everything runs on your own computer. The mod uses **no tokens**, sends nothing 
 
 ## Install
 
-In Claude Code in a terminal, type:
+**First, make sure Claude Code is up to date.** done-chime needs **Claude Code 2.1.296 or later**, and older versions fail to install it. Check your version, and update if it's older:
+
+```bash
+claude --version
+```
+
+```bash
+claude update
+```
+
+Then, in Claude Code in a terminal, type:
 
 ```
 /plugin install done-chime --marketplace tasoeltason/claude-code-done-chime
@@ -110,6 +120,14 @@ ffmpeg -ss 1:23.40 -to 1:25.60 -i ~/Downloads/video.mp4 -vn -ac 2 -ar 44100 -af 
 
 Clips from videos, films or games are fine for your own computer. Only share sounds you made or that have a free license.
 
+## Troubleshooting
+
+**"Failed to install plugin … invalid manifest file"**, or **"Unrecognized key"**: your Claude Code is too old for this mod. Run `claude update`, restart Claude Code, and install again. If it still fails, remove the marketplace (`claude plugin marketplace remove done-chime`) and install again, so Claude Code fetches the latest version.
+
+**No 🔔 at the bottom right after installing:** start a new session, or restart the desktop app.
+
+**No sound on Windows or Linux:** that's expected. Claude Code can't play mod sounds there, so you get a notification instead (see **Where it works**).
+
 ## Commands
 
 | Command | What it does |
@@ -125,7 +143,7 @@ Clips from videos, films or games are fine for your own computer. Only share sou
 - **macOS:** everything, in the Claude desktop app and in Claude Code in the terminal. The 🔔 footer button shows in both; the right-click menu is desktop only.
 - **Windows, Linux and WSL:** Claude Code has no sound player or voice there, so you get a **notification** instead: "Claude is done" and "Claude needs you". By default it just says "It's your turn." You can choose to include the first line of Claude's answer, but notifications can show on a locked screen and on other devices. The picker then shows only the settings that apply.
 - **Cloud and remote sessions:** sounds play on the computer where the session runs. A session running in the cloud or over SSH plays them there, not on your computer.
-- **Claude Code 2.1.296 or later.** Tested on 2.1.296, 2.1.330 and 2.1.332. The right-click menu needs 2.1.330 or later.
+- **Claude Code 2.1.296 or later** (run `claude update` first). Tested on 2.1.296, 2.1.330, 2.1.332 and 2.1.334. The right-click menu needs 2.1.330 or later.
 
 ## Privacy and safety
 
