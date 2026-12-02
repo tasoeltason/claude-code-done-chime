@@ -4,6 +4,8 @@ A Claude Code mod that plays a sound when Claude finishes, so you can switch to 
 
 Everything runs on your own computer. The mod uses **no tokens**, sends nothing over the internet, and Claude doesn't know it's there.
 
+<p align="center"><img src="docs/demo.gif" alt="The done-chime picker: choosing a sound, a voice and the volume" width="450"></p>
+
 ## Install
 
 **First, make sure Claude Code is up to date.** done-chime needs **Claude Code 2.1.296 or later**, and older versions fail to install it. Check your version, and update if it's older:
@@ -53,6 +55,8 @@ That's it. Everything you choose is saved for every session.
 ## The settings
 
 The picker is grouped by moment:
+
+<p align="center"><img src="docs/picker.png" alt="The done-chime picker with every section" width="400"></p>
 
 | Section | Setting | Choices |
 |---|---|---|
