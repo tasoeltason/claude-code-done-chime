@@ -150,12 +150,88 @@ async function togglePicker($: EngineInterface): Promise<void> {
   else await openPicker($)
 }
 
-// macOS has afplay and say; Windows, Linux and WSL have neither for Claude Code.
-async function detectSound($: EngineInterface): Promise<boolean> {
+// Where sound can play: macOS through Claude Code's own player and voice; Windows through
+// PowerShell (Windows' media player and voice); Linux and WSL not at all (notifications instead).
+type Where = 'mac' | 'windows' | 'none'
+async function detectPlatform($: EngineInterface): Promise<Where> {
   const info = await $.session.info().catch(() => undefined)
-  if (info?.platform) return info.platform === 'macos'
+  if (info?.platform) return info.platform === 'macos' ? 'mac' : info.platform === 'windows' ? 'windows' : 'none'
   const machine = await $.session.machine().catch(() => undefined)
-  return machine ? machine.sysname === 'Darwin' : true
+  if (!machine) return 'mac'
+  return machine.sysname === 'Darwin' ? 'mac' : /^Windows/.test(machine.sysname) ? 'windows' : 'none'
+}
+// Set at session start: Windows plays and speaks through PowerShell.
+let onWindows = false
+const sep = () => (onWindows ? '\\' : '/')
+
+// ---- Windows: PowerShell does the playing, the speaking and the file work. Every value
+// (a path, a volume, the text) goes in through an environment variable, never into the
+// command, so no file name or answer text can become a command.
+const PS = ['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command']
+// Plays $env:CHIME_FILE at $env:CHIME_VOLUME (0-1000) with Windows' media player (winmm),
+// and stops early when the file named in $env:CHIME_STOP appears.
+const WIN_PLAY = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "$sig = '[DllImport(\"winmm.dll\", CharSet = CharSet.Unicode)] public static extern int mciSendString(string command, System.Text.StringBuilder result, int length, System.IntPtr callback);'",
+  '$mci = Add-Type -MemberDefinition $sig -Name Mci -Namespace DoneChime -PassThru',
+  "$null = $mci::mciSendString(('open \"{0}\" type mpegvideo alias chime' -f $env:CHIME_FILE), $null, 0, [IntPtr]::Zero)",
+  "$null = $mci::mciSendString(('setaudio chime volume to {0}' -f $env:CHIME_VOLUME), $null, 0, [IntPtr]::Zero)",
+  "$null = $mci::mciSendString('play chime', $null, 0, [IntPtr]::Zero)",
+  '$sb = New-Object System.Text.StringBuilder 64',
+  '$t = [Diagnostics.Stopwatch]::StartNew()',
+  'do {',
+  '  Start-Sleep -Milliseconds 40',
+  "  $null = $mci::mciSendString('status chime mode', $sb, 64, [IntPtr]::Zero)",
+  '  if ($env:CHIME_STOP -and (Test-Path -LiteralPath $env:CHIME_STOP)) { Remove-Item -LiteralPath $env:CHIME_STOP; break }',
+  "} while ($sb.ToString() -eq 'playing' -and $t.ElapsedMilliseconds -lt 30000)",
+  "$null = $mci::mciSendString('close chime', $null, 0, [IntPtr]::Zero)",
+].join('\n')
+// Speaks $env:CHIME_TEXT with Windows' own voice at $env:CHIME_VOLUME (0-100); stops like WIN_PLAY.
+const WIN_SAY = [
+  'Add-Type -AssemblyName System.Speech',
+  '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+  '$s.Volume = [int]$env:CHIME_VOLUME',
+  '$null = $s.SpeakAsync($env:CHIME_TEXT)',
+  'do {',
+  '  Start-Sleep -Milliseconds 60',
+  '  if ($env:CHIME_STOP -and (Test-Path -LiteralPath $env:CHIME_STOP)) { $s.SpeakAsyncCancelAll(); Remove-Item -LiteralPath $env:CHIME_STOP; break }',
+  "} while ($s.State -ne 'Ready')",
+].join('\n')
+const WIN_PICK = [
+  'Add-Type -AssemblyName System.Windows.Forms',
+  '$d = New-Object System.Windows.Forms.OpenFileDialog',
+  "$d.Title = 'Choose a sound for done-chime'",
+  "$d.Filter = 'Audio files|*.wav;*.mp3;*.m4a;*.aiff;*.aif;*.caf'",
+  'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) } else { exit 1 }',
+].join('\n')
+const WIN_MKDIR = 'New-Item -ItemType Directory -Force -Path $env:CHIME_DIR | Out-Null'
+const WIN_COPY = 'if (Test-Path -LiteralPath $env:CHIME_DST) { exit 1 }; Copy-Item -LiteralPath $env:CHIME_SRC -Destination $env:CHIME_DST'
+const WIN_RECYCLE = [
+  'Add-Type -AssemblyName Microsoft.VisualBasic',
+  "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:CHIME_FILE, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+].join('\n')
+
+// Runs a PowerShell script; a stop signal makes it end early (it watches for a stop file).
+async function winRun($: EngineInterface, script: string, env: Record<string, string>, signal?: AbortSignal, timeoutMs = 120_000) {
+  let stop = ''
+  if (signal) {
+    const tmp = await $.env.get('TEMP')
+    stop = tmp ? `${tmp}\\done-chime-stop-${Math.random().toString(36).slice(2)}` : ''
+    signal.addEventListener('abort', () => { if (stop) void $.fs.write(stop, 'stop').catch(() => {}) }, { once: true })
+    if (signal.aborted) return undefined
+  }
+  return $.process.run([...PS, script], { env: { ...env, CHIME_STOP: stop }, timeoutMs }).catch(() => undefined)
+}
+
+// Windows: play a file at the chosen volume.
+let warnedWindows = false
+async function winPlay($: EngineInterface, path: string, gain: number, signal?: AbortSignal): Promise<void> {
+  const ran = await winRun($, WIN_PLAY, { CHIME_FILE: path, CHIME_VOLUME: String(Math.round(gain * 1000)) }, signal)
+  // If PowerShell can't play here (blocked by a policy, say), say so once instead of staying silent.
+  if (!signal?.aborted && (!ran || ran.exitCode !== 0) && !warnedWindows) {
+    warnedWindows = true
+    $.ui.toast("done-chime couldn't play a sound with PowerShell on this PC. Please report it on the project's GitHub page.", { timeoutMs: 10_000 })
+  }
 }
 
 // Off macOS: a native notification, or an in-app toast where none can be sent.
@@ -165,23 +241,33 @@ async function notice($: EngineInterface, title: string, text: string): Promise<
 }
 
 async function customDir($: EngineInterface): Promise<string> {
-  const home = await $.env.get('HOME')
-  return `${home ?? '~'}/${CUSTOM_DIR}`
+  const home = onWindows ? ((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))) : await $.env.get('HOME')
+  return `${home ?? '~'}${sep()}${CUSTOM_DIR.split('/').join(sep())}`
+}
+// One of the mod's own files, as a full path (Windows plays files by path).
+function ownFile($: EngineInterface, parts: string[]): string {
+  return [$.plugin.root, ...parts].join(sep())
 }
 
 // Looks in the folder again; the files it holds become the dropdown's ★ entries.
 // Moves one of your sounds to the Mac's Trash (recoverable from there), then rescans.
 // Any moment that used it goes back to its built-in sound.
 async function trashCustom($: EngineInterface, file: string): Promise<boolean> {
-  if (file.includes('/') || file.startsWith('.')) return false
-  const home = await $.env.get('HOME')
-  if (!home) return false
-  const dot = file.lastIndexOf('.')
-  const stamp = new Date(await $.clock.now()).toISOString().replace(/[:.]/g, '-')
-  // A copy with the same name already in the Trash keeps its place: this one gets a time stamp.
-  const target = `${home}/.Trash/${file.slice(0, dot)} ${stamp}${file.slice(dot)}`
-  const moved = await $.process.run(['mv', '-n', `${home}/${CUSTOM_DIR}/${file}`, target]).catch(() => undefined)
-  if (!moved || moved.exitCode !== 0) return false
+  if (file.includes('/') || file.includes('\\') || file.startsWith('.')) return false
+  if (onWindows) {
+    // Windows: to the Recycle Bin, where it can be restored.
+    const moved = await winRun($, WIN_RECYCLE, { CHIME_FILE: `${await customDir($)}\\${file}` })
+    if (!moved || moved.exitCode !== 0) return false
+  } else {
+    const home = await $.env.get('HOME')
+    if (!home) return false
+    const dot = file.lastIndexOf('.')
+    const stamp = new Date(await $.clock.now()).toISOString().replace(/[:.]/g, '-')
+    // A copy with the same name already in the Trash keeps its place: this one gets a time stamp.
+    const target = `${home}/.Trash/${file.slice(0, dot)} ${stamp}${file.slice(dot)}`
+    const moved = await $.process.run(['mv', '-n', `${home}/${CUSTOM_DIR}/${file}`, target]).catch(() => undefined)
+    if (!moved || moved.exitCode !== 0) return false
+  }
   const c = await current($)
   const was = `custom:${file}`
   const reset: Partial<Choice> = {}
@@ -196,7 +282,8 @@ async function trashCustom($: EngineInterface, file: string): Promise<boolean> {
 // Makes the sounds folder if it is missing.
 async function ensureDir($: EngineInterface): Promise<string> {
   const dir = await customDir($)
-  await $.process.run(['mkdir', '-p', dir]).catch(() => undefined)
+  if (onWindows) await winRun($, WIN_MKDIR, { CHIME_DIR: dir })
+  else await $.process.run(['mkdir', '-p', dir]).catch(() => undefined)
   return dir
 }
 
@@ -213,13 +300,15 @@ const MAX_BYTES = 4 * 1024 * 1024
 // ➕ Add sound…: the Mac's own file picker (audio files only), then a copy into the sounds folder.
 // Says what happened in a toast; the copy shows up as ★ in every dropdown.
 async function addSound($: EngineInterface): Promise<void> {
-  const picked = await $.process.run(
-    ['osascript', '-e', 'POSIX path of (choose file with prompt "Choose a sound for done-chime" of type {"public.audio"})'],
-    { timeoutMs: 600_000 },
-  ).catch(() => undefined)
+  const picked = onWindows
+    ? await winRun($, WIN_PICK, {}, undefined, 600_000)
+    : await $.process.run(
+        ['osascript', '-e', 'POSIX path of (choose file with prompt "Choose a sound for done-chime" of type {"public.audio"})'],
+        { timeoutMs: 600_000 },
+      ).catch(() => undefined)
   if (!picked || picked.exitCode !== 0) return // closed or cancelled: nothing to say
   const src = picked.stdout.trim()
-  const file = src.split('/').pop() ?? ''
+  const file = src.split(/[\\/]/).pop() ?? ''
   if (!(extOf(file) in MIME)) {
     $.ui.toast(`That file type can't be used. Pick a .wav, .mp3, .m4a, .aiff or .caf file.`, { timeoutMs: 6000 })
     return
@@ -233,7 +322,9 @@ async function addSound($: EngineInterface): Promise<void> {
   const existing = new Set(await read($, custom))
   let name = cleanName(file)
   for (let n = 2; existing.has(name); n++) name = cleanName(file).replace(/\.([a-z0-9]+)$/, `-${n}.$1`)
-  const copied = await $.process.run(['cp', '-n', src, `${dir}/${name}`]).catch(() => undefined)
+  const copied = onWindows
+    ? await winRun($, WIN_COPY, { CHIME_SRC: src, CHIME_DST: `${dir}\\${name}` })
+    : await $.process.run(['cp', '-n', src, `${dir}/${name}`]).catch(() => undefined)
   if (!copied || copied.exitCode !== 0) {
     $.ui.toast(`Couldn't copy that file. Try another one, or use 📂 Open folder.`, { timeoutMs: 6000 })
     return
@@ -242,10 +333,10 @@ async function addSound($: EngineInterface): Promise<void> {
   $.ui.toast(`Added ★ ${nameOf(name)}. Pick it in any dropdown.`, { timeoutMs: 5000 })
 }
 
-// 📂 Open folder: the sounds folder in Finder, made if missing.
+// 📂 Open folder: the sounds folder in Finder (File Explorer on Windows), made if missing.
 async function openFolder($: EngineInterface): Promise<void> {
   const dir = await ensureDir($)
-  await $.process.run(['open', dir]).catch(() => undefined)
+  await $.process.run([onWindows ? 'explorer.exe' : 'open', dir]).catch(() => undefined)
 }
 
 async function scanCustom($: EngineInterface): Promise<string[]> {
@@ -269,16 +360,24 @@ async function play($: EngineInterface, sound: string, volume: string, fallback 
   }
   if (name.startsWith('custom:')) {
     const file = name.slice(7)
-    try {
-      const bytes = (await $.fs.read(`${await customDir($)}/${file}`, { as: 'bytes' })) as { base64: string }
-      await $.audio.play({ base64: bytes.base64, mime: MIME[extOf(file)] ?? 'audio/wav' }, { gain, signal })
-      return
-    } catch {
+    const path = `${await customDir($)}${sep()}${file}`
+    if (onWindows) {
+      if (await $.fs.exists(path).catch(() => false)) return winPlay($, path, gain, signal)
       name = fallback // the file was moved or deleted
+    } else {
+      try {
+        const bytes = (await $.fs.read(path, { as: 'bytes' })) as { base64: string }
+        await $.audio.play({ base64: bytes.base64, mime: MIME[extOf(file)] ?? 'audio/wav' }, { gain, signal })
+        return
+      } catch {
+        name = fallback // the file was moved or deleted
+      }
     }
   }
   if (signal?.aborted) return
-  await $.audio.play({ asset: fileOf(isBuiltIn(name) || isExtra(name) ? name : 'kalimba') }, { gain, signal })
+  const asset = fileOf(isBuiltIn(name) || isExtra(name) ? name : 'kalimba')
+  if (onWindows) return winPlay($, ownFile($, asset.split('/')), gain, signal)
+  await $.audio.play({ asset }, { gain, signal })
 }
 
 // A recorded voice (George and the others) speaks set lines instead of reading the answer:
@@ -286,12 +385,17 @@ async function play($: EngineInterface, sound: string, volume: string, fallback 
 //   a question → "I need your input."             a permission prompt or form → "Your attention, please."
 //   a deleted file → "File removed."
 const hasLines = (c: Required<Choice>) => c.speak && (LINE_VOICES as readonly string[]).includes(c.voice)
-const voiceName = (voice: string) => VOICES.find(v => v.value === voice)?.label.split(' · ')[0] ?? voice
+// On Windows the reading voice is Windows' own; the list says so.
+const voiceList = () =>
+  onWindows ? VOICES.map(v => (v.value === 'Samantha' ? { value: v.value, label: "Windows voice · reads Claude's answer aloud" } : v)) : VOICES
+const voiceName = (voice: string) => voiceList().find(v => v.value === voice)?.label.split(' · ')[0] ?? voice
 
 // One of a recorded voice's set lines, at the chosen volume.
 async function line($: EngineInterface, c: Required<Choice>, which: Line, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return
-  await $.audio.play({ asset: `sounds/voices/${c.voice}/${which}.wav` }, { gain: GAIN[c.volume] ?? GAIN.soft!, signal })
+  const gain = GAIN[c.volume] ?? GAIN.soft!
+  if (onWindows) return winPlay($, ownFile($, ['sounds', 'voices', c.voice, `${which}.wav`]), gain, signal)
+  await $.audio.play({ asset: `sounds/voices/${c.voice}/${which}.wav` }, { gain, signal })
 }
 
 // Previews (picking in a dropdown, ▶, ▶ Test, /chime <name>) never pile up: a new one stops
@@ -354,11 +458,17 @@ async function done($: EngineInterface, answer: string, usedTools: boolean): Pro
   if (!(await read($, canSound))) return notice($, 'Claude is done', c.notifyText ? summaryOf(answer) : "It's your turn.")
   await play($, c.sound, c.volume)
   if (hasLines(c)) await line($, c, usedTools ? 'complete' : 'done')
-  else if (c.speak) await say($, summaryOf(answer), c.voice)
+  else if (c.speak) await say($, summaryOf(answer), c.voice, undefined, c.volume)
 }
 
-async function say($: EngineInterface, text: string, voice: string, signal?: AbortSignal): Promise<void> {
+async function say($: EngineInterface, text: string, voice: string, signal?: AbortSignal, volume = 'soft'): Promise<void> {
   if (signal?.aborted) return
+  if (onWindows) {
+    // Windows' own voice stands in for Samantha, and follows the Volume setting.
+    const level = Math.min(100, Math.round((GAIN[volume] ?? GAIN.soft!) * 140))
+    await winRun($, WIN_SAY, { CHIME_TEXT: text, CHIME_VOLUME: String(level) }, signal)
+    return
+  }
   await $.audio.speak(text, voice === 'system' ? { signal } : { voice, signal }).catch(() => {}) // a stopped preview rejects: fine
 }
 
@@ -367,7 +477,7 @@ async function testAll($: EngineInterface, signal?: AbortSignal): Promise<void> 
   const c = await current($)
   await play($, c.sound, c.volume, 'kalimba', signal)
   if (hasLines(c)) await line($, c, 'complete', signal)
-  else if (c.speak) await say($, 'Fixed the login test.', c.voice, signal)
+  else if (c.speak) await say($, 'Fixed the login test.', c.voice, signal, c.volume)
 }
 
 // Saves the pick for every session, and redraws the pane.
@@ -394,7 +504,9 @@ export const register: Register = (on, options) => {
     const saved = (await $.store.get('choice').catch(() => undefined)) as Choice | undefined
     // Keep every saved choice; a sound that no longer exists is replaced when it's read.
     if (saved && typeof saved.sound === 'string') await update($, choice, () => ({ ...saved, volume: saved.volume in GAIN ? saved.volume : 'soft' }))
-    const sound = await detectSound($)
+    const where = await detectPlatform($)
+    onWindows = where === 'windows'
+    const sound = where !== 'none'
     await update($, canSound, () => sound)
     if (sound) await scanCustom($).catch(() => [])
     // Once, after install: say where the settings are.
@@ -419,16 +531,16 @@ export const register: Register = (on, options) => {
     }
     const sound = await read($, canSound)
     if (!sound && arg && !['on', 'off', 'list', 'folder'].includes(arg)) {
-      return { text: 'Sounds need macOS. On this system you get a notification when Claude is done or needs you.' }
+      return { text: 'Sounds need macOS or Windows. On this system you get a notification when Claude is done or needs you.' }
     }
     if (!sound && (arg === 'list' || arg === 'folder')) {
-      return { text: 'Sounds and your own sound files need macOS. On this system done-chime sends notifications instead.' }
+      return { text: 'Sounds and your own sound files need macOS or Windows. On this system done-chime sends notifications instead.' }
     }
     if (arg === 'folder') {
       const dir = await customDir($)
       await openFolder($)
       const files = await scanCustom($)
-      return { text: `Opened your sounds folder in Finder: ${dir}\n${files.length ? `Found: ${files.map(nameOf).join(', ')}.` : 'No sounds in it yet.'} Easier: ➕ Add sound… in the picker (/chime).` }
+      return { text: `Opened your sounds folder in ${onWindows ? 'File Explorer' : 'Finder'}: ${dir}\n${files.length ? `Found: ${files.map(nameOf).join(', ')}.` : 'No sounds in it yet.'} Easier: ➕ Add sound… in the picker (/chime).` }
     }
     if (arg === 'off' || arg === 'on') {
       await choose($, { enabled: arg === 'on' })
@@ -541,7 +653,7 @@ export const register: Register = (on, options) => {
         key="after"
         label="Only if Claude worked at least"
         value={String(c.after)}
-        options={AFTER.map(a => ({ value: String(a.value), label: a.value ? a.label : 'No minimum (every reply)' }))}
+        options={AFTER.map(a => ({ value: String(a.value), label: a.value ? a.label : 'None' }))}
         onSelect={async value => {
           await choose($, { after: Number(value) })
         }}
@@ -552,7 +664,7 @@ export const register: Register = (on, options) => {
       // Off macOS: notifications only, so only the settings that still apply.
       return (
         <Box flexDirection="column" gap={1}>
-          <Text dimColor>Sounds and voices need macOS, so on this system you get a notification instead.</Text>
+          <Text dimColor>Sounds and voices need macOS or Windows, so on this system you get a notification instead.</Text>
           {toggle}
           {heading('h-done', 'When Claude is done')}
           {afterSelect}
@@ -649,11 +761,11 @@ export const register: Register = (on, options) => {
             key="voice"
             label="Voice"
             value={c.speak ? c.voice : 'none'}
-            options={[{ value: 'none', label: 'No voice' }, ...VOICES]}
+            options={[{ value: 'none', label: 'No voice' }, ...voiceList()]}
             onSelect={async value => {
               const picked = await choose($, value === 'none' ? { speak: false } : { speak: true, voice: value })
               if (hasLines(picked)) void line($, picked, 'complete', startPreview()).catch(() => {})
-              else if (picked.speak) void say($, 'Fixed the login test.', picked.voice, startPreview()).catch(() => {})
+              else if (picked.speak) void say($, 'Fixed the login test.', picked.voice, startPreview(), picked.volume).catch(() => {})
             }}
           />
           {c.speak && (
@@ -661,12 +773,16 @@ export const register: Register = (on, options) => {
               key="play-voice"
               label="▶"
               plain
-              onPress={() => { void (hasLines(c) ? line($, c, 'complete', startPreview()) : say($, 'Fixed the login test.', c.voice, startPreview())).catch(() => {}) }}
+              onPress={() => { void (hasLines(c) ? line($, c, 'complete', startPreview()) : say($, 'Fixed the login test.', c.voice, startPreview(), c.volume)).catch(() => {}) }}
             />
           )}
         </Box>
         {c.speak && c.voice === 'Samantha' && (
-          <Text dimColor>Samantha reads Claude's answer out loud, so mind who's around. Her volume follows your Mac's.</Text>
+          <Text dimColor>
+            {onWindows
+              ? "The Windows voice reads Claude's answer out loud, so mind who's around."
+              : "Samantha reads Claude's answer out loud, so mind who's around. Her volume follows your Mac's."}
+          </Text>
         )}
 
         {heading('h-yours', 'Your own sounds')}
@@ -694,10 +810,10 @@ export const register: Register = (on, options) => {
               <Box key={`row-${f}`} flexDirection="row" gap={1}>
                 <Text>★ {nameOf(f)}</Text>
                 <Button key={`play-${f}`} label="▶" plain onPress={() => { void play($, `custom:${f}`, c.volume, 'kalimba', startPreview()).catch(() => {}) }} />
-                <Button key={`trash-${f}`} label="🗑 Move to Trash" plain onPress={() => trashCustom($, f).catch(() => false)} />
+                <Button key={`trash-${f}`} label={onWindows ? '🗑 Move to Recycle Bin' : '🗑 Move to Trash'} plain onPress={() => trashCustom($, f).catch(() => false)} />
               </Box>
             ))}
-            <Text dimColor>Moved sounds can be put back from your Mac's Trash.</Text>
+            <Text dimColor>{onWindows ? 'Removed sounds can be restored from the Recycle Bin.' : "Moved sounds can be put back from your Mac's Trash."}</Text>
           </Box>
         )}
 

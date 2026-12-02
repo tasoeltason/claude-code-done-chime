@@ -12,6 +12,7 @@ const opened: string[] = []
 const signals: (AbortSignal | undefined)[] = []
 // process.run: every argv is recorded; `proc` answers (per test).
 const runs: string[][] = []
+const runEnvs: Record<string, string>[] = []
 let proc: (argv: string[]) => { exitCode: number; stdout?: string } = () => ({ exitCode: 0 })
 const toastsSeen: string[] = []
 // A fake ~/.claude/chime-sounds for the tests: file name → base64 bytes.
@@ -42,20 +43,27 @@ const setup = (on: any, saved?: unknown, platform = 'macos') => {
   opened.length = 0
   signals.length = 0
   runs.length = 0
+  runEnvs.length = 0
   toastsSeen.length = 0
   proc = () => ({ exitCode: 0 })
   on('process.run', (_: unknown, e: any) => {
     const argv = (e.argv ?? e) as string[]
     runs.push(argv)
+    runEnvs.push(e.env ?? e.init?.env ?? {})
     const r = proc(argv)
     return { value: { exitCode: r.exitCode, stdout: r.stdout ?? '', stderr: '' } } as any
   })
   on('fs.stat', (_: unknown, e: any) => ({ value: { kind: 'file', size: String(e.path).includes('big') ? 9_000_000 : 50_000, mtimeMs: 0, isLink: false } }))
   for (const k of Object.keys(folder)) delete folder[k]
   written.length = 0
-  on('env.get', (_: unknown, e: any) => ({ value: (e.name ?? e) === 'HOME' ? '/Users/me' : undefined }))
+  on('env.get', (_: unknown, e: any) => {
+    const name = e.name ?? e
+    if (platform === 'windows') return { value: name === 'USERPROFILE' ? 'C:\\Users\\me' : name === 'TEMP' ? 'C:\\Temp' : undefined }
+    return { value: name === 'HOME' ? '/Users/me' : undefined }
+  })
   on('fs.list', (_: unknown, e: any) => {
-    if (String(e.path ?? e) !== '/Users/me/.claude/chime-sounds') return { value: [] }
+    const where = String(e.path ?? e)
+    if (where !== '/Users/me/.claude/chime-sounds' && !where.endsWith('C:\\Users\\me\\.claude\\chime-sounds')) return { value: [] }
     return { value: Object.keys(folder).map(name => ({ name, kind: 'file', size: 1000, mtimeMs: 0, isLink: false })) }
   })
   on('fs.read', (_: unknown, e: any) => {
@@ -402,7 +410,7 @@ test('there is no limit on your own sounds: eight of them all show up', async ($
 
 
 // Simulated systems: the engine reports the platform; the mod has no sound player off macOS.
-for (const platform of ['windows', 'linux', 'wsl'] as const) {
+for (const platform of ['linux', 'wsl'] as const) {
   test(`${platform}: done and needs-you raise notifications instead of sounds`, async ($, on) => {
     const played = setup(on, undefined, platform)
     await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -931,4 +939,113 @@ test('typed-in settings that make no sense fall back to the defaults', { options
   await settle()
   expect(played).toEqual(['sounds/kalimba.wav'])
   expect((await chime($, 'list')).text).toContain('Now using: kalimba (soft)')
+})
+
+
+// ---- Windows: sounds and voices through PowerShell ----
+const ps = (i: number) => runs[i]?.[0] === 'powershell.exe'
+const script = (i: number) => String(runs[i]?.at(-1) ?? '')
+
+test('windows: the done sound and a voice line play through PowerShell, at the chosen volume', async ($, on) => {
+  const played = setup(on, { sound: 'coins', volume: 'medium', speak: true, voice: 'george' }, 'windows')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.complete(turn() as any)
+  await settle()
+  expect(played).toEqual([]) // Claude Code's own player isn't used on Windows
+  expect(notified).toEqual([])
+  const plays = runs.map((_, i) => i).filter(i => ps(i) && script(i).includes('mciSendString'))
+  expect(plays.length).toBe(2)
+  expect(runEnvs[plays[0]!]!.CHIME_FILE).toMatch(/\\sounds\\coins\.wav$/)
+  expect(runEnvs[plays[0]!]!.CHIME_VOLUME).toBe('400')
+  expect(runEnvs[plays[1]!]!.CHIME_FILE).toMatch(/\\sounds\\voices\\george\\done\.wav$/)
+  // The path travels as data, never inside the command.
+  expect(script(plays[0]!)).not.toContain('coins')
+})
+
+test('windows: the reading voice is Windows\' own, at the chosen volume', async ($, on) => {
+  setup(on, { sound: 'kalimba', volume: 'soft', speak: true, voice: 'Samantha' }, 'windows')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.complete(turn({ answer: 'Fixed it. Details below.' }) as any)
+  await settle()
+  expect(spoken).toEqual([])
+  const i = runs.findIndex((_, k) => ps(k) && script(k).includes('SpeechSynthesizer'))
+  expect(i).toBeGreaterThan(-1)
+  expect(runEnvs[i]!.CHIME_TEXT).toBe('Fixed it.')
+  expect(runEnvs[i]!.CHIME_VOLUME).toBe('31')
+})
+
+test('windows: the full picker, with the Windows voice and the Recycle Bin', async ($, on) => {
+  setup(on, { sound: 'kalimba', volume: 'soft', speak: true, voice: 'Samantha' }, 'windows')
+  folder['beep.wav'] = 'eA=='
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE2, surface: 'desktop' })
+  expect(await ui.find({ key: 'sound' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /need macOS/ })).toBeUndefined()
+  const voices = (await ui.find({ key: 'voice' }))?.props.options as { value: string; label: string }[]
+  expect(voices.find(v => v.value === 'Samantha')?.label).toBe("Windows voice · reads Claude's answer aloud")
+  expect(((await ui.find({ key: 'after' }))?.props.options as { label: string }[])[0]!.label).toBe('None')
+  await ui.press({ key: 'manage' })
+  expect((await ui.find({ key: 'trash-beep.wav' }))?.props.label).toBe('🗑 Move to Recycle Bin')
+  proc = argv => (String(argv.at(-1)).includes('SendToRecycleBin') && delete folder['beep.wav'], { exitCode: 0 })
+  await ui.press({ key: 'trash-beep.wav' })
+  const i = runs.findIndex((_, k) => script(k).includes('SendToRecycleBin'))
+  expect(runEnvs[i]!.CHIME_FILE).toBe('C:\\Users\\me\\.claude\\chime-sounds\\beep.wav')
+  await ui.unmount()
+})
+
+test('windows: a new preview stops the one still playing (it writes the stop file)', async ($, on) => {
+  setup(on, undefined, 'windows')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE2, surface: 'desktop' })
+  await ui.select({ key: 'sound', value: 'coins' })
+  await settle()
+  const first = runEnvs.find(e => e.CHIME_FILE?.endsWith('coins.wav'))!.CHIME_STOP!
+  expect(first).toMatch(/^C:\\Temp\\done-chime-stop-/)
+  await ui.select({ key: 'sound', value: 'thunder' })
+  await settle()
+  expect(written.some(w => w.endsWith(first))).toBe(true) // the kit on a Mac puts its folder in front
+  await ui.unmount()
+})
+
+test('windows: Add sound uses the Windows file picker and copies with PowerShell; Open folder uses File Explorer', async ($, on) => {
+  setup(on, undefined, 'windows')
+  proc = argv => {
+    const sc = String(argv.at(-1))
+    if (sc.includes('OpenFileDialog')) return { exitCode: 0, stdout: 'C:\\Users\\me\\Downloads\\My Coin!.MP3' }
+    return { exitCode: 0 }
+  }
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE2, surface: 'desktop' })
+  await ui.press({ key: 'add' })
+  const copy = runEnvs.find(e => e.CHIME_DST)!
+  expect(copy.CHIME_SRC).toBe('C:\\Users\\me\\Downloads\\My Coin!.MP3')
+  expect(copy.CHIME_DST).toBe('C:\\Users\\me\\.claude\\chime-sounds\\my-coin.mp3')
+  expect(toastsSeen.at(-1)).toBe('Added ★ my-coin. Pick it in any dropdown.')
+  await ui.press({ key: 'open-folder' })
+  expect(runs.at(-1)).toEqual(['explorer.exe', 'C:\\Users\\me\\.claude\\chime-sounds'])
+  await ui.unmount()
+})
+
+test('windows: a knock and a delete play through PowerShell too', async ($, on) => {
+  setup(on, undefined, 'windows')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as any)
+  await $.tool.call({ tool: 'Bash', command: 'rm a.txt' } as any)
+  await settle()
+  const files = runEnvs.map(e => e.CHIME_FILE).filter(Boolean)
+  expect(files.some(f => f!.endsWith('\\sounds\\knock.wav'))).toBe(true)
+  expect(files.some(f => f!.endsWith('\\sounds\\crumple.wav'))).toBe(true)
+  expect(notified).toEqual([])
+})
+
+test('windows: if PowerShell can\'t play, say so once instead of staying silent', async ($, on) => {
+  setup(on, undefined, 'windows')
+  proc = () => ({ exitCode: 1 })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.complete(turn() as any)
+  await settle()
+  clock.at += 10_000
+  await $.turn.complete(turn() as any)
+  await settle()
+  expect(toastsSeen.filter(t => t.includes("couldn't play a sound with PowerShell")).length).toBe(1)
 })

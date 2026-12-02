@@ -1,6 +1,6 @@
 {
   "name": "done-chime",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "A sound when Claude finishes, a knock when Claude needs you, optional voices, and your own sounds. Click 🔔 at the bottom right to set it up.",
   "userConfig": {
     "sound": {

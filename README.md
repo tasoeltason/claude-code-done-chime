@@ -1,6 +1,6 @@
 # done-chime
 
-A Claude Code mod that plays a sound when Claude finishes, so you can switch to another window and still know when it's your turn. It knocks when Claude stops to ask you something, can add a voice, and lets you use your own sounds.
+A Claude Code mod that plays a sound when Claude finishes, so you can switch to another window and still know when it's your turn. Works on macOS and Windows (notifications on Linux). It knocks when Claude stops to ask you something, can add a voice, and lets you use your own sounds.
 
 Everything runs on your own computer. The mod uses **no tokens**, sends nothing over the internet, and Claude doesn't know it's there.
 
@@ -58,7 +58,7 @@ The picker is grouped by moment:
 |---|---|---|
 | *(top)* | **🔔 Sounds are on / 🔕 off** | One click turns everything on or off. **▶ Test** plays your whole setup. |
 | **When Claude is done** | **Sound** | Kalimba, Arcade, Sword, Coins, Burp, Thunder, Boom, your own (★), Random |
-| | **Only if Claude worked at least** | No minimum, 30 seconds, 1, 5, 10 or 30 minutes. Quicker replies stay silent. |
+| | **Only if Claude worked at least** | None, 30 seconds, 1, 5, 10 or 30 minutes. Quicker replies stay silent. |
 | **When Claude needs you** | **Sound** | Knock knock, your own (★), Play my chime, Nothing |
 | **When Claude deletes a file** | **Sound** | Crumple, your own (★), Nothing |
 | **Voice after the sound** | **Voice** | No voice, **Samantha** (reads Claude's answer aloud), **George** (British butler), **Heart**, **Michael** (American), **Emma**, **Fable** (British), **Lewis** (British, roadman slang), **Puck** (American, hip-hop slang), **Bella** and **Aoede** (American divas) |
@@ -126,7 +126,9 @@ Clips from videos, films or games are fine for your own computer. Only share sou
 
 **No 🔔 at the bottom right after installing:** start a new session, or restart the desktop app.
 
-**No sound on Windows or Linux:** that's expected. Claude Code can't play mod sounds there, so you get a notification instead (see **Where it works**).
+**No sound on Linux or WSL:** that's expected. Claude Code can't play mod sounds there, so you get a notification instead (see **Where it works**).
+
+**No sound on Windows:** sounds play through PowerShell. If a company policy blocks PowerShell, done-chime shows a message once; please open an issue with what it says.
 
 ## Commands
 
@@ -141,18 +143,18 @@ Clips from videos, films or games are fine for your own computer. Only share sou
 ## Where it works
 
 - **macOS:** everything, in the Claude desktop app and in Claude Code in the terminal. The 🔔 footer button shows in both; the right-click menu is desktop only.
-- **Windows, Linux and WSL:** Claude Code has no sound player or voice there, so you get a **notification** instead: "Claude is done" and "Claude needs you". By default it just says "It's your turn." You can choose to include the first line of Claude's answer, but notifications can show on a locked screen and on other devices. The picker then shows only the settings that apply.
+- **Windows** (new in 1.1): everything too. Claude Code can't play mod sounds on Windows by itself, so done-chime plays them through **PowerShell**, using Windows' own media player at your chosen volume. The voice that reads Claude's answer is **Windows' own voice** in place of Samantha. **➕ Add sound…** opens the Windows file picker, **📂 Open folder** opens File Explorer, and removing a sound sends it to the **Recycle Bin**. If something doesn't play, please open an issue on this repository.
+- **Linux and WSL:** no sound player there, so you get a **notification** instead: "Claude is done" and "Claude needs you". By default it just says "It's your turn." You can choose to include the first line of Claude's answer, but notifications can show on a locked screen and on other devices. The picker then shows only the settings that apply.
 - **Cloud and remote sessions:** sounds play on the computer where the session runs. A session running in the cloud or over SSH plays them there, not on your computer.
-- **Claude Code 2.1.296 or later** (run `claude update` first). Tested on 2.1.296, 2.1.330, 2.1.332 and 2.1.334. The right-click menu needs 2.1.330 or later.
+- **Claude Code 2.1.296 or later** (run `claude update` first). Windows sound needs Windows PowerShell, which comes with Windows 10 and 11. Tested on 2.1.296, 2.1.330, 2.1.332 and 2.1.334. The right-click menu needs 2.1.330 or later.
 
 ## Privacy and safety
 
 - **No network, no tokens.** Nothing leaves your computer, and Claude isn't told the mod exists.
 - **What it reads:** your sounds folder (`~/.claude/chime-sounds/`), and the first sentence of Claude's answer only when you choose Samantha or opt into notification text.
-- **Commands it runs**, all without a shell and only when you press the matching button:
-  - **➕ Add sound…** runs `osascript` (the Mac's file picker), then `mkdir` and `cp` to copy the file you chose into your sounds folder.
-  - **📂 Open folder** and `/chime folder` run `mkdir` and `open` on your sounds folder.
-  - **🗑 Move to Trash** runs `mv` to move that one file to your Trash.
+- **Commands it runs**, all without a shell:
+  - **On a Mac**, only when you press the matching button: **➕ Add sound…** runs `osascript` (the Mac's file picker), then `mkdir` and `cp` to copy the file you chose into your sounds folder. **📂 Open folder** and `/chime folder` run `mkdir` and `open`. **🗑 Move to Trash** runs `mv` to move that one file to your Trash.
+  - **On Windows**, `powershell.exe` plays each sound and speaks the answer. It also opens the file picker, copies the chosen file, makes the sounds folder and sends a removed sound to the Recycle Bin. `explorer.exe` opens the folder. File paths and text are passed as data (environment variables), never as part of a command.
 - **What it saves:** your choices, in Claude Code's storage for the mod.
 
 ## Settings without the picker
