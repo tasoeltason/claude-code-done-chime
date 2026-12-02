@@ -1,0 +1,51 @@
+{
+  "name": "done-chime",
+  "version": "1.0.0",
+  "description": "A sound when Claude finishes, a knock when Claude needs you, optional voices, and your own sounds. Click 🔔 at the bottom right to set it up.",
+  "userConfig": {
+    "sound": {
+      "type": "string",
+      "title": "Chime sound",
+      "description": "kalimba: rising plucked chord · arcade: three-tone jingle · sword: blade drawn · coins: a handful of coins · burp · thunder: crack and rumble · boom: deep cinematic hit · random: a different one each time",
+      "default": "kalimba",
+      "options": [
+        "kalimba",
+        "arcade",
+        "sword",
+        "coins",
+        "burp",
+        "thunder",
+        "boom",
+        "random"
+      ]
+    },
+    "volume": {
+      "type": "string",
+      "title": "Chime volume",
+      "description": "How loud the chime plays",
+      "default": "soft",
+      "options": [
+        "quiet",
+        "soft",
+        "medium",
+        "loud"
+      ]
+    },
+    "minSeconds": {
+      "type": "string",
+      "title": "Chime after",
+      "description": "Chime only when the turn took at least this many seconds (0: every turn). The picker overrides this.",
+      "default": "0",
+      "options": [
+        "0",
+        "30",
+        "60",
+        "300",
+        "600",
+        "1800"
+      ]
+    }
+  },
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}

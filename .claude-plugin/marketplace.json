@@ -1,0 +1,13 @@
+{
+  "name": "done-chime",
+  "description": "done-chime: a sound when Claude Code finishes, a knock when it needs you, optional voices, and your own sounds.",
+  "owner": {
+    "name": "tasoeltason"
+  },
+  "plugins": [
+    {
+      "name": "done-chime",
+      "source": "./"
+    }
+  ]
+}
